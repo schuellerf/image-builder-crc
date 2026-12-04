@@ -18,6 +18,9 @@ help:
 	@echo "                        (do this before pushing!)"
 	@echo "	   coverage-report:    Run unit tests and generate an HTML coverage report."
 	@echo "    coverage-dump:      Run unit tests and display function-level coverage information."
+	@echo "    schutzbot-smoke:    Local GitLab test stage without AWS (needs COMPOSER_CLIENT_ID and COMPOSER_CLIENT_SECRET)"
+	@echo "    schutzbot-local-test:     Alias of schutzbot-smoke"
+	@echo "    schutzbot-local-full:     Local GitLab test stage with AWS compose tests (composer env plus AWS_*)"
 
 .PHONY: image-builder
 image-builder:
@@ -147,3 +150,44 @@ db-tests: dev-prerequisites
 
 .PHONY: test
 test: unit-tests db-tests
+	@echo "`make test` done"
+	@echo "consider running `make schutzbot-local-full` for a local GitLab test stage"
+	@echo "(not included in `make test` as it takes a while…)"
+
+# Local mirror of the GitLab `test` stage (schutzbot/deploy.sh + test/cases/api.sh).
+# Not part of `make test` or `push-check` (those match GitHub Actions, not Schutzbot).
+# Schutzbot talks to real stage composer; CI injects these variables.
+.PHONY: schutzbot-check-composer-env
+schutzbot-check-composer-env:
+	@missing=; \
+	for v in COMPOSER_CLIENT_ID COMPOSER_CLIENT_SECRET; do \
+	  if [ -z "$${!v}" ]; then missing="$$missing $$v"; fi; \
+	done; \
+	if [ -n "$$missing" ]; then \
+	  echo "$(firstword $(MAKECMDGOALS)) requires:$$missing"; \
+	  echo "Schutzbot uses real stage composer + SSO (see schutzbot/deploy.sh)."; \
+	  echo "Export the same variables used on the GitLab image-builder CI project, then re-run."; \
+	  exit 1; \
+	fi
+
+.PHONY: schutzbot-smoke
+schutzbot-smoke: schutzbot-check-composer-env
+	SCHUTZBOT_LOCAL=1 IB_API_TEST_MODE=smoke ./schutzbot/deploy.sh
+	SCHUTZBOT_LOCAL=1 IB_API_TEST_MODE=smoke ./test/cases/api.sh
+
+.PHONY: schutzbot-local-test
+schutzbot-local-test: schutzbot-smoke
+
+.PHONY: schutzbot-local-full
+schutzbot-local-full: schutzbot-check-composer-env
+	@missing=; \
+	for v in AWS_REGION AWS_BUCKET V2_AWS_ACCESS_KEY_ID V2_AWS_SECRET_ACCESS_KEY AWS_API_TEST_SHARE_ACCOUNT; do \
+	  if [ -z "$${!v}" ]; then missing="$$missing $$v"; fi; \
+	done; \
+	if [ -n "$$missing" ]; then \
+	  echo "schutzbot-local-full requires:$$missing"; \
+	  echo "export them, then re-run make schutzbot-local-full"; \
+	  exit 1; \
+	fi
+	SCHUTZBOT_LOCAL=1 IB_API_TEST_MODE=full ./schutzbot/deploy.sh
+	SCHUTZBOT_LOCAL=1 IB_API_TEST_MODE=full ./test/cases/api.sh

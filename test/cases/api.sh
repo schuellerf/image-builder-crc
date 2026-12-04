@@ -12,6 +12,12 @@
 
 set -euxo pipefail
 
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# shellcheck source=../../schutzbot/lib.sh
+source "${REPO_ROOT}/schutzbot/lib.sh"
+
+ib_check_local_tools
+
 # Container image used for cloud provider CLI tools
 CONTAINER_IMAGE_CLOUD_TOOLS="quay.io/osbuild/cloud-tools:latest"
 
@@ -23,6 +29,9 @@ else
   echo No container runtime found, install podman or docker.
   exit 2
 fi
+# CRC containers use SCHUTZBOT_PODMAN (see schutzbot/lib.sh). This check only
+# requires that some runtime exists on the host.
+: "${CONTAINER_RUNTIME}"
 
 ############### Cleanup functions ################
 
@@ -49,31 +58,15 @@ function cleanup() {
   cleanupAWS
 
   for P in "${KILL_PIDS[@]}"; do
-      sudo kill "$P"
+      ib_priv kill "$P" || true
   done
 
-  sudo rm -rf "$WORKDIR"
+  ib_priv rm -rf "$WORKDIR"
 }
 trap cleanup EXIT
 
-# Content sources needs a little mock
-cat > "/tmp/cs-mock.py" <<EOF
-import json
-from http.server import HTTPServer, BaseHTTPRequestHandler
-
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps({'data': [], 'links': {}, 'meta': {}}).encode('utf-8'))
-
-
-httpd = HTTPServer(("localhost", 10000), Handler)
-httpd.serve_forever()
-EOF
-python3 /tmp/cs-mock.py &
-KILL_PIDS+=("$!")
+# Reuse the mock started by deploy.sh when it is still listening.
+ib_start_cs_mock
 
 ############### Common functions and variables ################
 
@@ -117,6 +110,7 @@ for RETRY in {1..10};do
 done
 
 [ "$READY" -eq 1 ] || {
+  ib_logs_crc_on_fail || true
   echo "Port $PORT is not open after retrying 10 times. Exit."
   exit 1
 }
@@ -186,9 +180,9 @@ function checkEnvAWS() {
 function installClientAWS() {
   if ! hash aws; then
     echo "Using 'awscli' from a container"
-    sudo ${CONTAINER_RUNTIME} pull ${CONTAINER_IMAGE_CLOUD_TOOLS}
+    ib_podman pull ${CONTAINER_IMAGE_CLOUD_TOOLS}
 
-    AWS_CMD="sudo ${CONTAINER_RUNTIME} run --rm \
+    AWS_CMD="${SCHUTZBOT_PODMAN} run --rm \
       -e AWS_ACCESS_KEY_ID=${V2_AWS_ACCESS_KEY_ID} \
       -e AWS_SECRET_ACCESS_KEY=${V2_AWS_SECRET_ACCESS_KEY} \
       -v ${WORKDIR}:${WORKDIR}:Z \
@@ -415,6 +409,15 @@ function Test_getComposes() {
   [[ $(echo "$RESPONSE" | jq -r '.id') == "$COMPOSE_ID" ]]
   diff <(echo "$RESPONSE" | jq -Sr '.request') <(jq -Sr '.' "$REQUEST_FILE")
 }
+
+if [[ "${IB_API_TEST_MODE}" == "smoke" ]]; then
+  Test_getVersion "$BASEURL"
+  Test_getVersion "$BASEURLMAJORVERSION"
+  Test_getOpenapi "$BASEURL"
+  Test_getOpenapi "$BASEURLMAJORVERSION"
+  echo "########## Smoke test success! ##########"
+  exit 0
+fi
 
 checkEnvAWS
 installClientAWS

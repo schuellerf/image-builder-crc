@@ -57,27 +57,46 @@ You can run tests which are executed on CI under name "DB tests" locally, just k
 TERN_MIGRATIONS_DIR=../../internal/db/migrations-tern/ go test -tags integration ./...
 ```
 
-## End-to-end tntegration tests
+## End-to-end integration tests
 
-It's recommended to run these inside of a vm as the scripts make extensive
-changes to the host. Running integration test requires specific environment
-variables to be set on the system.
+GitLab Schutzbot runs `schutzbot/deploy.sh` and then `test/cases/api.sh` (see `.gitlab-ci.yml`).
+`deploy.sh` builds `distribution/Dockerfile-ubi`, starts Postgres, migrates the database,
+starts a content-sources mock on port 10000, and runs the CRC container on host port 8086.
+It does not install osbuild-composer on the host.
 
-1. Build the docker image:
+Prefer a VM for the full AWS compose tests. They create cloud resources and the scripts
+change containers on the machine. API smoke does not need AWS credentials.
 
-`sudo podman build --security-opt "label=disable" -t image-builder -f
-distribution/Dockerfile-ubi .`
+### Local smoke (dev machine)
 
-2. Setup Osbuild Composer and start the Image Builder container
+Smoke uses the same real stage composer and Red Hat SSO as GitLab Schutzbot
+(`/ready` calls osbuild-composer). Content-sources is still a local mock.
+Export the same client credentials the GitLab image-builder CI project injects
+(do not commit them):
 
-Call `schutzbot/deploy.sh`. This will install composer, generate certificates,
-and start the image-builder container.
+- `COMPOSER_CLIENT_ID`
+- `COMPOSER_CLIENT_SECRET`
 
-3. Call `test/cases/api.sh` to run the integration tests for AWS.
+`make schutzbot-smoke` exits immediately if either is unset.
 
-### Setting up integration test
+```
+export COMPOSER_CLIENT_ID=... COMPOSER_CLIENT_SECRET=...
+make schutzbot-smoke
+```
 
-The following environment variables are required
+`schutzbot-local-test` is an alias. Before the image build, a local run checks
+for `curl`, `jq`, `python3`, and a working `podman`, and warns if ports 5432,
+8086, or 10000 are already in use. Postgres is pulled by `deploy.sh`.
+
+Rootless podman is used when `podman info` works. Otherwise the scripts keep the CI
+default `sudo podman`. Override with `SCHUTZBOT_PODMAN` (for example `SCHUTZBOT_PODMAN="sudo podman"`).
+
+Smoke mode (`IB_API_TEST_MODE=smoke`) waits for `/ready` and checks version and OpenAPI.
+It does not call `checkEnvAWS` or compose images.
+
+### Local full run (AWS, same as CI)
+
+Requires the composer variables from the smoke section, plus:
 
 - `AWS_REGION`
 - `AWS_BUCKET`
@@ -85,8 +104,22 @@ The following environment variables are required
 - `V2_AWS_SECRET_ACCESS_KEY`
 - `AWS_API_TEST_SHARE_ACCOUNT`
 
-To execute the AWS integration test, complete steps 1-2 from the *Integration test*
-section and run `test/cases/api.sh`.
+```
+export AWS_REGION=... AWS_BUCKET=... V2_AWS_ACCESS_KEY_ID=... V2_AWS_SECRET_ACCESS_KEY=... AWS_API_TEST_SHARE_ACCOUNT=...
+make schutzbot-local-full
+```
+
+Unset dev variables match CI: `sudo podman` and `IB_API_TEST_MODE=full`.
+
+| Variable | CI default | Local smoke |
+|----------|------------|-------------|
+| `SCHUTZBOT_LOCAL` | unset | `1` (`make schutzbot-smoke` / `schutzbot-local-full`) |
+| `SCHUTZBOT_PODMAN` | `sudo podman` | `podman` when rootless works |
+| `IB_API_TEST_MODE` | `full` | `smoke` |
+| `IB_CRC_REPLACE_CONTAINERS` | unset | `1` when `SCHUTZBOT_LOCAL=1` (removes leftover containers) |
+| `IB_CRC_QUAY_EXPIRES` | `1` | `0` when `SCHUTZBOT_LOCAL=1` (no quay expiry label) |
+
+If `/ready` never succeeds, the scripts print `podman logs` for `image-builder` and `image-builder-migrate`.
 
 ## Code coverage
 
