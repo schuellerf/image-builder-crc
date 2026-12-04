@@ -14,20 +14,29 @@ sudo podman pull "docker://${db_container}"
 
 greenprint "Starting image-builder-db"
 sudo podman run -p 5432:5432 --name image-builder-db \
-      --health-cmd "pg_isready -U postgres -d imagebuilder" --health-interval 2s \
-      --health-timeout 2s --health-retries 10 \
+      --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d imagebuilder" --health-interval 2s \
+      --health-timeout 2s --health-retries 30 \
       -e POSTGRES_USER=postgres \
       -e POSTGRES_PASSWORD=foobar \
       -e POSTGRES_DB=imagebuilder \
       -d "${db_container}"
 
-for RETRY in {1..10}; do
-    if sudo podman healthcheck run image-builder-db  > /dev/null 2>&1; then
-       break
+# The entrypoint's temporary server listens on the Unix socket only
+# (listen_addresses=''). TCP comes up with the real postmaster.
+db_ready=0
+for RETRY in {1..60}; do
+    if sudo podman exec image-builder-db pg_isready -h 127.0.0.1 -U postgres -d imagebuilder >/dev/null 2>&1; then
+        db_ready=1
+        break
     fi
-    echo "Retrying in 2 seconds... $RETRY"
-    sleep 2
+    echo "Postgres is still starting... ${RETRY}/60"
+    sleep 1
 done
+if [[ "${db_ready}" -ne 1 ]]; then
+    echo "image-builder-db did not finish initializing within 60s" >&2
+    sudo podman logs image-builder-db >&2 || true
+    exit 1
+fi
 
 greenprint "Migrate image-builder-db"
 sudo podman run --pull=never --security-opt "label=disable" --net=host \

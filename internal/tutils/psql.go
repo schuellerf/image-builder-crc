@@ -70,16 +70,19 @@ func NewPSQLContainer() (*PSQLContainer, error) {
 		port: port,
 	}
 
-	tries := 0
-	for tries < 10 {
-		_, err := p.execCommand("exec", p.name, "pg_isready")
-		if err != nil {
-			time.Sleep(time.Second * 1)
-			continue
+	// The image entrypoint's temporary server listens on the Unix socket only.
+	// TCP is up once the real postmaster is running.
+	var readyErr error
+	for try := 1; try <= 60; try++ {
+		_, readyErr = p.execCommand("exec", p.name, "pg_isready", "-h", "127.0.0.1", "-U", user)
+		if readyErr == nil {
+			return p, nil
 		}
-		return p, nil
+		time.Sleep(time.Second)
 	}
-	return p, fmt.Errorf("container not ready: %v", err)
+	logs, _ := p.execCommand("logs", p.name)
+	stopErr := p.Stop()
+	return nil, fmt.Errorf("container %s not ready after 60s: %w\nlogs:\n%s\nstop: %v", p.name, readyErr, logs, stopErr)
 }
 
 func (p *PSQLContainer) execCommand(args ...string) (string, error) {
